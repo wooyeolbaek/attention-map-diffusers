@@ -25,7 +25,7 @@ PYPI_README = README.replace(
 
 setup(
     name="attention_map_diffusers",
-    version="1.0.0",
+    version="1.1.0",
     author="Wooyeol Baek, Seungyeol Baek",
     author_email="wooyeol.baek@yonsei.ac.kr, mbaek01@korea.ac.kr",
     description=(
@@ -67,13 +67,15 @@ setup(
     ],
     python_requires=">=3.10",
     install_requires=[
-        "diffusers>=0.39.0",
+        "diffusers>=0.39,<0.40; python_version < '3.11'",
+        "diffusers>=0.43.0; python_version >= '3.11'",
         "accelerate",
         "transformers>=4.57.0",
         "ftfy",
         "numpy",
         "Pillow",
-        "torch>=2.0.0",
+        "torch>=2.5; python_version < '3.11'",
+        "torch>=2.6; python_version >= '3.11'",
         "torchvision",
         "protobuf",
         "sentencepiece",

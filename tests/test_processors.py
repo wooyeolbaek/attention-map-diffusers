@@ -12,7 +12,7 @@ from diffusers.models.attention_processor import (
 from diffusers.models.transformers.transformer_hunyuan_video import HunyuanVideoAttnProcessor2_0
 from diffusers.models.transformers.transformer_hunyuan_video15 import HunyuanVideo15AttnProcessor2_0
 from diffusers.models.transformers.transformer_wan import WanAttention, WanAttnProcessor
-from diffusers.models.transformers.transformer_flux import FluxAttnProcessor
+from diffusers.models.transformers.transformer_flux import FluxAttention, FluxAttnProcessor
 from diffusers.models.transformers.transformer_flux2 import (
     Flux2Attention,
     Flux2AttnProcessor,
@@ -81,7 +81,7 @@ class ProcessorParityTests(unittest.TestCase):
 
     def test_flux_joint_attention_parity(self):
         torch.manual_seed(2)
-        attention = _joint_attention()
+        attention = FluxAttention(query_dim=32, added_kv_proj_dim=32, heads=4, dim_head=8)
         self._compare(
             attention,
             FluxAttnProcessor(),

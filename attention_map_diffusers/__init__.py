@@ -18,7 +18,7 @@ from .utils import (
 from .visualization import AttentionVisualizer, VisualizationConfig
 from .tokenizers import text_tokenizers
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "ALL_RELATIONS",

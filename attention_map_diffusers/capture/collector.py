@@ -123,8 +123,8 @@ class AttentionCollector:
             if not any(pattern in layer_id for pattern in patterns):
                 return False
         if not isinstance(self.config.timesteps, str):
-            current = _to_int(timestep if timestep is not None else self._timestep)
-            if current not in {int(item) for item in self.config.timesteps}:
+            current = _to_float(timestep if timestep is not None else self._timestep)
+            if current not in self.config.timesteps:
                 return False
         return True
 
@@ -407,7 +407,7 @@ class AttentionMaps:
                     )
 
                 row_mass = data.sum(dim=-1, dtype=torch.float32)
-                keys_complete = record.metadata.get("key_indices") is None
+                keys_complete = record.metadata.get("key_indices") is None and not record.metadata.get("partial_image_keys")
                 if record.attention_type == "joint":
                     group_key = (record.layer_id, record.timestep, record.attention_type)
                     query_indices = record.metadata.get("query_indices")
@@ -508,6 +508,7 @@ class AttentionMaps:
         prompts=None,
         images=None,
         videos=None,
+        reference_images=None,
         relation: Optional[str] = None,
         unconditional: Optional[bool] = None,
         visualization_config=None,
@@ -584,6 +585,8 @@ class AttentionMaps:
             prompts=prompts,
             images=images,
             videos=videos,
+            reference_images=reference_images,
+            encoder_tokens=self.metadata.get("encoder_tokens"),
             relations=relations,
             unconditional=unconditional,
         )
@@ -676,11 +679,6 @@ def _to_float(value: Any) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _to_int(value: Any) -> Optional[int]:
-    value = _to_float(value)
-    return None if value is None else int(value)
 
 
 def _tensor_storage(tensor):

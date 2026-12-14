@@ -43,6 +43,23 @@ class DemoModelConfig:
 
 
 MODEL_CONFIGS: Dict[str, DemoModelConfig] = {
+    "flux3-klein": DemoModelConfig(
+        "flux3-klein", "ModularPipeline", "black-forest-labs/flux-3-image-klein",
+        "bfloat16", "A red fox in a snowy forest.", "flux3-klein", 16, 1024, 1024,
+    ),
+    "minimax-h3-image": DemoModelConfig(
+        "minimax-h3-image", "ModularPipeline", "MiniMaxAI/MiniMax-H3-Image",
+        "bfloat16", "A red fox in a snowy forest.", "minimax-h3-image", 6, 1024, 1024,
+    ),
+    "qwen-image": DemoModelConfig(
+        "qwen-image", "QwenImagePipeline", "Qwen/Qwen-Image",
+        "bfloat16", "A red fox in a snowy forest.", "qwen-image", 50, 1024, 1024,
+    ),
+    "qwen-image-2.1": DemoModelConfig(
+        "qwen-image-2.1", "QwenImage21Pipeline", "Qwen/Qwen-Image-2.1",
+        "bfloat16", "A red fox in a snowy forest.", "qwen-image-2.1", 40, 1024, 1024,
+        relations=("image->text", "image->image", "text->text"),
+    ),
     "sd": DemoModelConfig(
         key="sd",
         pipeline_class="DiffusionPipeline",
@@ -189,6 +206,24 @@ MODEL_CONFIGS: Dict[str, DemoModelConfig] = {
         default_large_relation_query_indices="center",
         default_max_visual_items=16,
     ),
+    "wan2.2-t2v-a14b": DemoModelConfig(
+        key="wan2.2-t2v-a14b",
+        pipeline_class="WanPipeline",
+        model_id="Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+        torch_dtype="bfloat16",
+        prompt="A red fox runs through fresh snow while the camera follows smoothly.",
+        output_name="wan2-2-t2v-a14b",
+        default_steps=50,
+        default_height=480,
+        default_width=832,
+        default_num_frames=81,
+        guidance_scale=5.0,
+        relations=("video->text", "video->video"),
+        modality="video",
+        fps=16,
+        default_large_relation_query_indices="center",
+        default_max_visual_items=16,
+    ),
     "wan2.1-t2v-1.3b": DemoModelConfig(
         key="wan2.1-t2v-1.3b",
         pipeline_class="WanPipeline",
@@ -274,3 +309,40 @@ def parse_heads(value: str):
     if not heads or any(head < 0 for head in heads):
         raise ValueError("heads must be 'mean', 'all', or a comma-separated list of non-negative indices")
     return list(dict.fromkeys(heads))
+
+
+def load_pipeline(config, device, *, cpu_offload=False):
+    import diffusers
+    import torch
+    from packaging.version import Version
+
+    dtype = getattr(torch, config.torch_dtype)
+    cls = getattr(diffusers, config.pipeline_class)
+    if config.pipeline_class == "ModularPipeline":
+        manager = diffusers.ComponentsManager()
+        pipe = cls.from_pretrained(config.model_id, components_manager=manager)
+        pipe.load_components(dtype={"vae": torch.float32, "default": dtype}
+                             if config.key == "flux3-klein" else dtype)
+        if cpu_offload:
+            manager.enable_auto_cpu_offload(device=device)
+            return pipe
+    else:
+        dtype_arg = "dtype" if Version(diffusers.__version__) >= Version("0.43") else "torch_dtype"
+        pipe = cls.from_pretrained(config.model_id, **{dtype_arg: dtype}, **config.extra_from_pretrained_kwargs)
+        if cpu_offload:
+            pipe.enable_model_cpu_offload(device=device)
+            return pipe
+    return pipe.to(device)
+
+
+def generate(pipe, config, prompt, **kwargs):
+    from types import SimpleNamespace
+
+    if config.pipeline_class != "ModularPipeline":
+        return pipe(prompt=[prompt], **kwargs), prompt
+    output = "latents" if kwargs.pop("output_type", None) == "latent" else "images"
+    if config.key == "minimax-h3-image":
+        if kwargs.pop("num_inference_steps", 6) != 6:
+            raise ValueError("MiniMax-H3-Image uses its fixed six-step schedule")
+    state = pipe(prompt=prompt, output=[output, "prompt"], **kwargs)
+    return SimpleNamespace(images=state[output]), state["prompt"]

@@ -236,101 +236,6 @@ class CaptureJointAttnProcessor2_0(BaseCaptureProcessor):
         return hidden_states
 
 
-class CaptureFluxAttnProcessor2_0(BaseCaptureProcessor):
-    def __call__(
-        self,
-        attn,
-        hidden_states,
-        encoder_hidden_states=None,
-        attention_mask=None,
-        image_rotary_emb=None,
-        **kwargs,
-    ):
-        torch = require_torch()
-        import torch.nn.functional as F
-
-        batch_size = hidden_states.shape[0]
-        query = attn.to_q(hidden_states)
-        key = attn.to_k(hidden_states)
-        value = attn.to_v(hidden_states)
-
-        inner_dim = key.shape[-1]
-        head_dim = inner_dim // attn.heads
-
-        query = query.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-        key = key.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-        value = value.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-
-        if attn.norm_q is not None:
-            query = attn.norm_q(query)
-        if attn.norm_k is not None:
-            key = attn.norm_k(key)
-
-        image_tokens = query.shape[-2]
-        text_tokens = 0
-
-        if encoder_hidden_states is not None:
-            encoder_query = attn.add_q_proj(encoder_hidden_states)
-            encoder_key = attn.add_k_proj(encoder_hidden_states)
-            encoder_value = attn.add_v_proj(encoder_hidden_states)
-
-            encoder_query = encoder_query.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-            encoder_key = encoder_key.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-            encoder_value = encoder_value.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
-
-            if attn.norm_added_q is not None:
-                encoder_query = attn.norm_added_q(encoder_query)
-            if attn.norm_added_k is not None:
-                encoder_key = attn.norm_added_k(encoder_key)
-
-            query = torch.cat([encoder_query, query], dim=2)
-            key = torch.cat([encoder_key, key], dim=2)
-            value = torch.cat([encoder_value, value], dim=2)
-            text_tokens = encoder_query.shape[-2]
-
-        if image_rotary_emb is not None:
-            from diffusers.models.embeddings import apply_rotary_emb
-
-            query = apply_rotary_emb(query, image_rotary_emb)
-            key = apply_rotary_emb(key, image_rotary_emb)
-
-        context = current_context()
-        image_grid = context.image_grid or infer_2d_grid(image_tokens)
-        if encoder_hidden_states is not None:
-            layout = _joint_layout_text_image(text_tokens, image_tokens, image_grid)
-            self._capture(
-                attention_type="joint",
-                query=query,
-                key=key,
-                layout=layout,
-                attention_mask=attention_mask,
-                timestep=context.timestep,
-                metadata=context.metadata,
-            )
-
-        hidden_states = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            attn_mask=attention_mask,
-            dropout_p=0.0,
-            is_causal=False,
-        )
-        hidden_states = hidden_states.transpose(1, 2).reshape(batch_size, -1, attn.heads * head_dim)
-        hidden_states = hidden_states.to(query.dtype)
-
-        if encoder_hidden_states is not None:
-            encoder_hidden_states, hidden_states = (
-                hidden_states[:, : encoder_hidden_states.shape[1]],
-                hidden_states[:, encoder_hidden_states.shape[1] :],
-            )
-            hidden_states = attn.to_out[0](hidden_states)
-            hidden_states = attn.to_out[1](hidden_states)
-            encoder_hidden_states = attn.to_add_out(encoder_hidden_states)
-            return hidden_states, encoder_hidden_states
-        return hidden_states
-
-
 class CaptureFlux2AttnProcessor(BaseCaptureProcessor):
     """Capture FLUX.2 double-stream attention without changing its backend."""
 
@@ -836,8 +741,7 @@ SUPPORTED_PROCESSOR_NAMES = {
     "AttnProcessor": CaptureAttnProcessor,
     "AttnProcessor2_0": CaptureAttnProcessor2_0,
     "JointAttnProcessor2_0": CaptureJointAttnProcessor2_0,
-    "FluxAttnProcessor": CaptureFluxAttnProcessor2_0,
-    "FluxAttnProcessor2_0": CaptureFluxAttnProcessor2_0,
+
     "Flux2AttnProcessor": CaptureFlux2AttnProcessor,
     "Flux2ParallelSelfAttnProcessor": CaptureFlux2ParallelSelfAttnProcessor,
     "ZSingleStreamAttnProcessor": CaptureZSingleStreamAttnProcessor,
@@ -852,6 +756,12 @@ SUPPORTED_PROCESSOR_NAMES.update(VIDEO_PROCESSOR_NAMES)
 
 
 def make_capture_processor(original_processor, collector, layer_id: str):
+    if original_processor.__class__.__name__ in {
+        "FluxAttnProcessor", "Flux3AttnProcessor", "MiniMaxH3ImageAttnProcessor",
+        "QwenDoubleStreamAttnProcessor2_0", "QwenImage21AttnProcessor",
+    }:
+        from .dispatched import observe_processor
+        return observe_processor(original_processor, collector, layer_id)
     cls = SUPPORTED_PROCESSOR_NAMES.get(original_processor.__class__.__name__)
     if cls is None:
         return None

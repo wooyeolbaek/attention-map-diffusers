@@ -97,6 +97,7 @@ class AttentionCapture:
 
     def clear(self) -> None:
         self.collector.clear()
+        self.collector.metadata.pop("encoder_tokens", None)
         self._last_denoiser_timestep = None
         self._denoiser_call_index = -1
 
@@ -183,6 +184,23 @@ class AttentionCapture:
             raise RuntimeError("No attention processor modules were found in the pipeline denoiser.")
 
     def _install_context_hooks(self) -> None:
+        transformer = getattr(self.pipeline, "transformer", None)
+        family = type(transformer).__name__
+        encoder = getattr(self.pipeline, "text_encoder", None)
+        if family in {"Flux3Transformer2DModel", "MiniMaxH3ImageTransformer2DModel"} and encoder is not None:
+            tokenizer = self.pipeline.tokenizer
+            tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+            if family == "MiniMaxH3ImageTransformer2DModel":
+                encoder = encoder.model
+
+            def remember_encoder_tokens(module, args, kwargs):
+                ids = kwargs.get("input_ids")
+                if ids is not None:
+                    self.collector.metadata["encoder_tokens"] = [
+                        tokenizer.convert_ids_to_tokens(row) for row in ids.detach().cpu().tolist()
+                    ]
+
+            self._hooks.append(encoder.register_forward_pre_hook(remember_encoder_tokens, with_kwargs=True))
         for component_name, component in _pipeline_model_components(self.pipeline):
             self._register_context_hooks(component, component_name, is_denoiser=True)
             for name, module in component.named_modules():
@@ -205,7 +223,12 @@ class AttentionCapture:
                     self._register_context_hooks(module, f"{component_name}.{name}" if name else component_name)
 
     def _register_context_hooks(self, module, layer_id: str, *, is_denoiser: bool = False) -> None:
+        from inspect import signature
+        forward_signature = signature(module.forward)
+
         def pre_hook(mod, args, kwargs):
+            if args:
+                kwargs = {**dict(zip(forward_signature.parameters, args)), **kwargs}
             context = _context_from_forward(
                 mod,
                 args,
@@ -253,7 +276,7 @@ class AttentionCapture:
 
 
 def _pipeline_model_components(pipeline) -> Iterable[Tuple[str, Any]]:
-    for name in ("unet", "transformer"):
+    for name in ("unet", "transformer", "transformer_2"):
         component = getattr(pipeline, name, None)
         if component is not None:
             yield name, component
@@ -331,8 +354,60 @@ def _context_from_forward(
             metadata=metadata,
         )
 
-    if class_name in {"FluxTransformer2DModel", "Flux2Transformer2DModel"}:
+    if class_name == "MiniMaxH3ImageTransformer2DModel":
+        from .capture.records import ModalityRange, TokenGrid
+        import torch
+
+        text_rows = kwargs["text_indices"]
+        image_rows = kwargs["image_indices"]
+        coords = kwargs["position_ids"][image_rows]
+        frames = coords[:, 0].unique(sorted=True)
+        order = [text_rows]
+        offset = text_rows.numel()
+        parts = [("text", ModalityRange("text", 0, offset))]
+        for index, frame in enumerate(frames):
+            selected = coords[:, 0] == frame
+            y, x = coords[selected, 1:].unbind(-1)
+            ys, iy = y.unique(sorted=True, return_inverse=True)
+            xs, ix = x.unique(sorted=True, return_inverse=True)
+            raster = iy * xs.numel() + ix
+            if raster.numel() != ys.numel() * xs.numel() or raster.numel() != raster.unique().numel():
+                raise ValueError("MiniMax image positions must form a rectangular patch grid")
+            rows = image_rows[selected][raster.argsort()]
+            order.append(rows)
+            asset = "target" if index == len(frames) - 1 else f"reference-{index}"
+            grid = TokenGrid(height=ys.numel(), width=xs.numel())
+            parts.append((asset, ModalityRange("image", offset, offset + rows.numel(), grid)))
+            offset += rows.numel()
+        packed_order = torch.cat(order)
+        metadata["packed_rows"] = packed_order.tolist()
+        target_time = timestep[kwargs["timestep_indices"][order[-1][0]]]
+        return CaptureRuntimeContext(timestep=_to_float(target_time), text_tokens=text_rows.numel(),
+                                     packed_images=(packed_order, parts), metadata=metadata)
+
+    if class_name in {"QwenImageTransformer2DModel", "QwenImage21Transformer2DModel"}:
+        from .capture.records import TokenGrid
+        shapes = kwargs["img_shapes"]
+        if len(shapes[0]) != 1 or any(shape != shapes[0] for shape in shapes):
+            raise ValueError("Qwen capture supports a shared T2I patch grid")
+        _, h, w = shapes[0][0]
+        text_length = kwargs["encoder_hidden_states"].shape[1]
+        if class_name == "QwenImage21Transformer2DModel":
+            slots = kwargs["img_mask"]
+            if slots[:, :text_length].any() or not slots[:, text_length:].all():
+                raise ValueError("Qwen-Image 2.1 capture requires a text prefix and target image")
+            metadata["cache_stage"] = kwargs.get("kv_cache_mode") or "prefill"
+        return CaptureRuntimeContext(timestep=_to_float(timestep), image_grid=TokenGrid(height=h, width=w),
+                                     image_tokens=h*w, text_tokens=text_length, metadata=metadata)
+
+    if class_name in {"FluxTransformer2DModel", "Flux2Transformer2DModel", "Flux3Transformer2DModel"}:
+        if class_name == "Flux3Transformer2DModel" and kwargs.get("image_cond_hidden_states") is not None:
+            raise ValueError("FLUX.3 capture currently supports text-to-image")
         image_grid = infer_grid_from_img_ids(kwargs.get("img_ids"))
+        if class_name == "Flux3Transformer2DModel":
+            from .capture.records import TokenGrid
+            ids = kwargs["img_ids"].reshape(-1, 4)
+            image_grid = TokenGrid(height=ids[:, 1].unique().numel(), width=ids[:, 2].unique().numel())
         if image_grid is None:
             image_grid = infer_grid_from_hidden_states(hidden_states)
         encoder_hidden_states = kwargs.get("encoder_hidden_states")

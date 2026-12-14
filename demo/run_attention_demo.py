@@ -11,6 +11,8 @@ from PIL import Image
 from common import (
     ALL_ATTENTION_RELATIONS,
     MODEL_CONFIGS,
+    generate,
+    load_pipeline,
     model_keys,
     parse_heads,
     parse_indices,
@@ -20,14 +22,17 @@ from common import (
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run attention-map capture demos for supported Diffusers models.")
+    parser.add_argument("--model-cpu-offload", action="store_true")
+    parser.add_argument("--reference-image", action="append", default=[], help="MiniMax reference image (repeatable)")
     parser.add_argument("--model", default="sd", help="Model key, comma-list, or 'all'.")
     parser.add_argument("--relations", default="all", help="Relation list, e.g. video->text,text->video, or 'all'.")
+    parser.add_argument("--layers", default="all", help="Comma-separated layer name substrings, or all.")
     parser.add_argument("--mode", default="fast", choices=["fast", "exact"])
     parser.add_argument(
         "--capture-timesteps",
-        default="last",
+        default=None,
         choices=["last", "all"],
-        help="Capture only the final denoising timestep (default) or every timestep.",
+        help="Select final or all timesteps. By default Wan 2.2 captures the first and last, and Qwen 2.1 captures prefill and decode.",
     )
     parser.add_argument(
         "--steps",
@@ -161,6 +166,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "the requested relation selection is unsupported for: "
             + ", ".join(empty_relation_models)
         )
+    layers = "all" if args.layers == "all" else [s.strip() for s in args.layers.split(",") if s.strip()]
+    if not layers:
+        parser.error("--layers must specify at least one layer")
     if args.dry_run:
         for key in selected_models:
             config = MODEL_CONFIGS[key]
@@ -200,15 +208,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         generated_images = None
         generated_videos = None
         try:
-            pipeline_cls = getattr(diffusers, config.pipeline_class)
-            dtype = getattr(torch, config.torch_dtype)
             print(f"[{key}] loading {config.model_id}")
-            pipe = pipeline_cls.from_pretrained(
-                config.model_id,
-                torch_dtype=dtype,
-                **config.extra_from_pretrained_kwargs,
-            )
-            pipe = pipe.to(args.device)
+            pipe = load_pipeline(config, args.device, cpu_offload=args.model_cpu_offload)
 
             prompt = args.prompt or config.prompt
             call_kwargs = dict(config.extra_call_kwargs)
@@ -258,9 +259,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for relation in relations
                 if relation in {"image->image", "video->video"} and large_relation_key_indices is not None
             }
-            capture_timesteps = args.capture_timesteps
+            capture_timesteps = args.capture_timesteps or "last"
             if (
-                args.capture_timesteps == "last"
+                capture_timesteps == "last"
                 and config.pipeline_class in {"CogVideoXPipeline", "WanPipeline"}
             ):
                 # These pipelines call scheduler.set_timesteps(steps, device)
@@ -268,9 +269,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 # native-resolution video Q/K to CPU on every earlier step.
                 pipe.scheduler.set_timesteps(actual_steps, device=args.device)
                 capture_timesteps = [float(pipe.scheduler.timesteps[-1])]
+                if key == "wan2.2-t2v-a14b" and args.capture_timesteps is None:
+                    capture_timesteps.insert(0, float(pipe.scheduler.timesteps[0]))
+            if key == "qwen-image-2.1" and args.capture_timesteps is None:
+                capture_timesteps = "all"
             with AttentionCapture(
                 pipe,
                 relations=relations,
+                layers=layers,
                 timesteps=capture_timesteps,
                 mode=args.mode,
                 heads=selected_heads,
@@ -294,7 +300,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "num_frames": num_frames,
                 },
             ) as capture:
-                result = pipe(prompt=[prompt], **call_kwargs)
+                references = []
+                for path in args.reference_image:
+                    if key != "minimax-h3-image":
+                        raise ValueError("--reference-image requires --model minimax-h3-image")
+                    with Image.open(path) as source:
+                        references.append(source.convert("RGB"))
+                if references:
+                    call_kwargs["image"] = references
+                result, caption = generate(pipe, config, prompt, **call_kwargs)
                 compute_device = None
                 if args.offload == "cpu" and str(args.device).startswith("cuda"):
                     # Native video Q/K can coexist with generation safely on
@@ -354,6 +368,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "diffusers_version": diffusers.__version__,
                         "torch_version": torch.__version__,
                         "prompt": prompt,
+                        "encoder_prompt": caption,
                         "seed": args.seed,
                         "steps": actual_steps,
                         "recommended_steps": config.default_steps,
@@ -381,9 +396,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         },
                         "attention_coverage": capture.coverage,
                         "text_conditioning": capture.text_conditioning,
+                        "layers": layers,
                         "relations": relations,
                         "mode": args.mode,
-                        "capture_timesteps": args.capture_timesteps,
+                        "capture_timesteps": capture_timesteps,
                         "offload": args.device if args.offload == "same" else args.offload,
                         "query_indices": args.query_indices,
                         "large_relation_query_indices": large_query_spec,
@@ -414,7 +430,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 maps.save(
                     os.path.join(model_dir, "attention"),
                     tokenizer=tokenizer,
-                    prompts=[prompt],
+                    prompts=[caption],
+                    reference_images=references,
                     images=generated_images,
                     videos=generated_videos,
                     unconditional=None,

@@ -22,6 +22,7 @@ denoiser:
 - `image→text`: one image-shaped cross-attention overlay per active prompt token
 - `image→image`: spatial self-attention from the center query patch
 
+This Space pins Diffusers 0.39.0 and has a separate runtime from the 0.43 CI job.
 The demo uses `attention-map-diffusers==1.0.0` instead of copying or monkey
 patching Diffusers internals. It captures only the final denoising timestep,
 averages attention heads, keeps Q/K tensors on CPU, and limits self-attention to

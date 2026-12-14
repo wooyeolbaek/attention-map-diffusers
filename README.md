@@ -48,10 +48,17 @@ per-frame PNG output. Spatial labels are off by default.
 
 ## Compatible models
 
-Requires Python 3.10+ and `diffusers>=0.39.0`.
+Version 1.1 targets Diffusers 0.43.0 with Python 3.11+ and PyTorch 2.6+.
+Python 3.10 installs the legacy Diffusers 0.39 series. The hosted SDXL Space
+has its own pinned 0.39 environment.
 
 | Key | Checkpoint | Relations |
 | --- | --- | --- |
+| `flux3-klein` | [FLUX.3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) | image/text all, T2I, modular pipeline |
+| `wan2.2-t2v-a14b` | [Wan 2.2 T2V A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers) | video→text, video→video, both denoisers |
+| `minimax-h3-image` | [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | image/text all, target and reference patch grids |
+| `qwen-image` | [Qwen-Image](https://huggingface.co/Qwen/Qwen-Image) | image/text all, T2I |
+| `qwen-image-2.1` | [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) | T2I, text→text during prefill, image→text and image→image during prefill and cached decode |
 | `flux2-klein` | [`black-forest-labs/FLUX.2-klein-4B`](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | image/text all |
 | `z-image-turbo` | [`Tongyi-MAI/Z-Image-Turbo`](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | image/text all |
 | `prx-pixel` | [`Photoroom/prxpixel-t2i`](https://huggingface.co/Photoroom/prxpixel-t2i) | image→text, image→image |
@@ -72,8 +79,22 @@ Requires Python 3.10+ and `diffusers>=0.39.0`.
 ## Install
 
 ```bash
-pip install attention-map-diffusers==1.0.0
+pip install attention-map-diffusers==1.1.0
 ```
+
+The examples below use Diffusers 0.43. On 0.39, pass `torch_dtype` when loading a pipeline.
+
+```bash
+python demo/run_attention_demo.py --model flux3-klein --relations all --layers single_transformer_blocks.0. --large-relation-query-indices center --model-cpu-offload
+python demo/run_attention_demo.py --model minimax-h3-image --reference-image first.png --reference-image second.png --layers transformer_blocks.0. --large-relation-query-indices center --model-cpu-offload
+python demo/validate_generation_parity.py --model wan2.2-t2v-a14b --steps 4 --num-frames 5 --model-cpu-offload
+```
+
+FLUX.3 saves the original request and expanded encoder caption in `run-config.json`.
+MiniMax uses its fixed six-step schedule. For direct capture, pass reference PIL
+images to `maps.save(..., images=generated, reference_images=references)` in input order.
+The Qwen-Image 2.1 adapter supports the ordinary segmented processor. FlexAttention,
+distributed attention and compiled execution are outside the tested configuration.
 
 ## Image quick start
 
@@ -84,7 +105,7 @@ from attention_map_diffusers import AttentionCapture, text_tokenizers
 
 prompt = "A red fox beside a glowing blue lantern in a snowy forest."
 pipe = Flux2KleinPipeline.from_pretrained(
-    "black-forest-labs/FLUX.2-klein-4B", torch_dtype=torch.bfloat16
+    "black-forest-labs/FLUX.2-klein-4B", dtype=torch.bfloat16
 ).to("cuda")
 
 with AttentionCapture(
@@ -110,7 +131,7 @@ from attention_map_diffusers import AttentionCapture, VisualizationConfig, text_
 prompt = "A cinematic tracking shot of a red fox running across snow in a pine forest."
 steps = 50
 pipe = WanPipeline.from_pretrained(
-    "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", torch_dtype=torch.bfloat16
+    "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", dtype=torch.bfloat16
 ).to("cuda")
 pipe.scheduler.set_timesteps(steps, device="cuda")
 last_timestep = [float(pipe.scheduler.timesteps[-1])]
@@ -195,7 +216,7 @@ python demo/validate_generation_parity.py --model cogvideox-2b --num-frames 9
 @software{baek_attention_map_diffusers_2026,
   author = {Baek, Wooyeol and Baek, Seungyeol},
   title = {attention-map-diffusers},
-  version = {1.0.0},
+  version = {1.1.0},
   year = {2026},
   publisher = {Zenodo},
   doi = {10.5281/zenodo.18304023},

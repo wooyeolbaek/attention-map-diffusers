@@ -26,23 +26,22 @@ def main() -> int:
     report = {"status": "pass", "models": {}}
     for key in model_keys(args.model):
         model_config = MODEL_CONFIGS[key]
-        denoiser = capture = None
+        capture = None
         try:
-            pipeline_index = diffusers.DiffusionPipeline.load_config(
-                model_config.model_id,
-                local_files_only=args.local_files_only,
-            )
-            component_name = "transformer" if "transformer" in pipeline_index else "unet"
-            component_spec = pipeline_index[component_name]
-            denoiser_class = getattr(diffusers, component_spec[1])
-            denoiser_config = denoiser_class.load_config(
-                model_config.model_id,
-                subfolder=component_name,
-                local_files_only=args.local_files_only,
-            )
-            with init_empty_weights():
-                denoiser = denoiser_class.from_config(denoiser_config)
-            pipeline_parts = {component_name: denoiser}
+            loader = diffusers.ModularPipeline if model_config.pipeline_class == "ModularPipeline" else diffusers.DiffusionPipeline
+            pipeline_index = loader.load_config(model_config.model_id, local_files_only=args.local_files_only)
+            pipeline_parts = {}
+            for name in ("unet", "transformer", "transformer_2"):
+                spec = pipeline_index.get(name)
+                if not spec or not spec[1]:
+                    continue
+                cls = getattr(diffusers, spec[1])
+                loading = spec[2] if len(spec) > 2 else {}
+                repo = loading.get("pretrained_model_name_or_path", model_config.model_id)
+                config = cls.load_config(repo, subfolder=loading.get("subfolder", name),
+                                         revision=loading.get("revision"), local_files_only=args.local_files_only)
+                with init_empty_weights():
+                    pipeline_parts[name] = cls.from_config(config)
             for tokenizer_name in ("tokenizer", "tokenizer_2", "tokenizer_3"):
                 tokenizer_spec = pipeline_index.get(tokenizer_name)
                 if tokenizer_spec and any(tokenizer_spec):
@@ -54,7 +53,7 @@ def main() -> int:
             coverage.pop("captured_layers", None)
             report["models"][key] = {
                 "status": "pass",
-                "denoiser": denoiser_class.__name__,
+                "denoisers": {k: type(v).__name__ for k, v in pipeline_parts.items() if not k.startswith("tokenizer")},
                 "relations": list(model_config.relations),
                 "coverage": coverage,
                 "text_conditioning": capture.text_conditioning,
@@ -73,7 +72,7 @@ def main() -> int:
         finally:
             if capture is not None:
                 capture.restore()
-            del denoiser, capture
+            del capture
             gc.collect()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

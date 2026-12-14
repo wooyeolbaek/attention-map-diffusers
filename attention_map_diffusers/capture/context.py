@@ -19,6 +19,7 @@ class CaptureRuntimeContext:
     video_tokens: Optional[int] = None
     text_components: Optional[List[Dict[str, Any]]] = None
     metadata: Dict[str, Any] = None
+    packed_images: Any = None
 
     def __post_init__(self) -> None:
         if self.metadata is None:
@@ -52,6 +53,8 @@ def current_context() -> CaptureRuntimeContext:
             merged.video_tokens = item.video_tokens
         if item.text_components is not None:
             merged.text_components = item.text_components
+        if item.packed_images is not None:
+            merged.packed_images = item.packed_images
         merged.metadata.update(item.metadata)
     return merged
 

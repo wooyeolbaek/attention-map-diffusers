@@ -23,7 +23,7 @@ IndexSelection = Union[str, int, Sequence[int], None]
 class CaptureConfig:
     relations: Tuple[str, ...] = DEFAULT_RELATIONS
     layers: Union[str, Sequence[str]] = "all"
-    timesteps: Union[str, Sequence[int]] = "last"
+    timesteps: Union[str, Sequence[float]] = "last"
     heads: Union[str, Sequence[int]] = "mean"
     mode: str = "fast"
     offload: Optional[str] = "cpu"
@@ -43,14 +43,14 @@ class CaptureConfig:
         if isinstance(self.timesteps, str):
             if self.timesteps not in {"all", "last"}:
                 raise ValueError(
-                    "timesteps must be 'all', 'last', or a sequence of timestep integers."
+                    "timesteps must be 'all', 'last', or a sequence of numeric timesteps."
                 )
         else:
             try:
-                object.__setattr__(self, "timesteps", tuple(int(item) for item in self.timesteps))
+                object.__setattr__(self, "timesteps", tuple(float(item) for item in self.timesteps))
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    "timesteps must be 'all', 'last', or a sequence of timestep integers."
+                    "timesteps must be 'all', 'last', or a sequence of numeric timesteps."
                 ) from exc
         if self.mode not in {"fast", "exact"}:
             raise ValueError("mode must be one of: 'fast', 'exact'.")

@@ -67,6 +67,8 @@ class AttentionVisualizer:
         prompts=None,
         images=None,
         videos=None,
+        reference_images=None,
+        encoder_tokens=None,
         relations: Optional[Sequence[str]] = None,
         unconditional: Optional[bool] = None,
     ) -> Dict[str, Any]:
@@ -78,20 +80,40 @@ class AttentionVisualizer:
 
         output_root = Path(base_dir)
         output_root.mkdir(parents=True, exist_ok=True)
-        resolver = _TokenResolver(tokenizer, prompts, records)
+        resolver = _TokenResolver(None if encoder_tokens else tokenizer, prompts, records)
+        if encoder_tokens:
+            resolver.groups = [
+                {"labels": [_display_token(token, i) for i, token in enumerate(row)],
+                 "active": set(range(len(row)))} for row in encoder_tokens
+            ]
         source_images = _as_pil_images(images)
         source_videos = _as_pil_videos(videos)
         conditional_batch_count = len(source_images) or len(source_videos) or None
         manifest: Dict[str, Any] = {"relations": {}, "warnings": []}
 
-        by_relation: Dict[str, List[AttentionRecord]] = {}
+        by_relation: Dict[tuple, List[AttentionRecord]] = {}
         for record in records:
-            by_relation.setdefault(record.relation, []).append(record)
+            group = (record.relation, record.metadata.get("query_asset"), record.metadata.get("key_asset"))
+            by_relation.setdefault(group, []).append(record)
 
-        for relation, relation_records in by_relation.items():
+        for (relation, query_asset, key_asset), relation_records in by_relation.items():
             relation_root = output_root / _relation_slug(relation)
             relation_manifest = {"records": [], "aggregate": None}
-            manifest["relations"][relation] = relation_manifest
+            group_name = relation
+            group_sources = source_images
+            if query_asset and key_asset:
+                suffix = f"{query_asset}-to-{key_asset}"
+                relation_root = relation_root / suffix
+                group_name = f"{relation}/{suffix}"
+                sample = relation_records[0]
+                show_query = (relation == "image->text" or
+                              (relation == "image->image" and not _is_full_grid(
+                                  sample.k_shape, sample.data.shape[-1], sample.metadata.get("key_indices"))))
+                asset = query_asset if show_query else key_asset
+                if asset.startswith("reference-"):
+                    index = int(asset.split("-")[1])
+                    group_sources = _as_pil_images(reference_images[index:index+1]) if reference_images else []
+            manifest["relations"][group_name] = relation_manifest
 
             if self.config.save_layer_maps:
                 for record_index, record in enumerate(relation_records):
@@ -104,7 +126,7 @@ class AttentionVisualizer:
                         data,
                         record_dir,
                         resolver=resolver,
-                        source_images=source_images,
+                        source_images=group_sources,
                         source_videos=source_videos,
                     )
                     result.update({"index": record_index, "layer": record.layer_id, "step": record.step_index,
@@ -124,7 +146,7 @@ class AttentionVisualizer:
                         aggregate_data,
                         aggregate_dir,
                         resolver=resolver,
-                        source_images=source_images,
+                        source_images=group_sources,
                         source_videos=source_videos,
                         title_prefix=f"aggregate ({count} maps)",
                     )

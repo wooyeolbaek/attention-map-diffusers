@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 title: "attention-map-diffusers"
-message: "If you use this software in research, please cite this archived release."
+message: "If you use this software in research, please cite this software."
 type: software
 authors:
   - family-names: "Baek"
@@ -26,5 +26,5 @@ repository-code: "https://github.com/wooyeolbaek/attention-map-diffusers"
 url: "https://doi.org/10.5281/zenodo.18304023"
 doi: "10.5281/zenodo.18304023"
 license: MIT
-version: 1.0.0
-date-released: 2026-08-07
+version: 1.1.0
+date-released: 2026-12-14
